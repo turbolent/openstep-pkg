@@ -7,4 +7,4 @@ gawk
 m4
 bison
 flex
-cctools
+@i386:cctools
