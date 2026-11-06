@@ -1,0 +1,11 @@
+gcc42
+make
+coreutils
+sed
+grep
+gawk
+gzip
+termcap
+ncurses
+patch
+?HAVE_X11:neXtaw

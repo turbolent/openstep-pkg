@@ -1,0 +1,226 @@
+#!/bin/sh
+set -e
+DESTDIR=$1
+VERSION=$2
+PREFIX=/usr/local
+PATH=/usr/local/bin:/usr/ucb:/bin:/usr/bin
+CC=/usr/local/bin/gcc-4.2
+export PATH CC
+if test -d "nethack-$VERSION"; then cd "nethack-$VERSION"; fi
+. "$PKG_BUILD_HELPERS"
+
+# NetHack 3.4.3, set up the way the slashem package does it (they are the same code
+# base): OPENSTEP is treated as a BSD system with termcap and no POSIX job control or
+# types.  (The curses patch turns LINUX on, which brings the POSIX types back; it
+# goes.)  The game is installed as "nethack343" in /usr/local/lib/nethack343dir, so it
+# can sit beside the newer NetHack packages.  There is no games user or group here, so
+# ownership is left alone and the score and save files are writable by everyone who
+# can run it.
+# The curses window interface (Karl Garrison's patch, in John McDole's version for a
+# clean 3.4.3) is added, with the tty interface kept as the default.  NETHACK343_NO_CURSES=1
+# in the environment leaves it out.  That patch also adds UTF-8 graphics through the
+# wide-character ncurses ("ncursesw"); this system has neither wide characters nor that
+# library, so the wide-character code is turned off: the curses files read <curses.h>,
+# and the one function that draws a map character with mvwadd_wch() uses mvwaddch().
+curses=1
+if test "${NETHACK343_NO_CURSES-}" = 1; then
+    curses=0
+fi
+if test $curses = 1; then
+    pkg_apply_patch "nethack-3.4.3-curses.patch"
+    for f in win/curses/*.c; do
+        /bin/sed -e '/^#define _XOPEN_SOURCE_EXTENDED/d' \
+            -e 's|<ncursesw/curses.h>|<curses.h>|' $f > $f.new
+        /bin/mv $f.new $f
+    done
+    if /bin/grep 'ncursesw' win/curses/*.c > /dev/null; then
+        echo "nethack343: the curses files still name ncursesw" >&2
+        exit 1
+    fi
+    /usr/local/bin/gawk '
+        /^static void write_wchar\(WINDOW \*win, int x, int y, nethack_char nch\)$/ {
+            print
+            print "{"
+            print "    curses_toggle_color_attr(win, nch.color, nch.attr, ON);"
+            print "    mvwaddch(win, y, x, nch.ch);"
+            print "    curses_toggle_color_attr(win, nch.color, nch.attr, OFF);"
+            print "}"
+            skip = 1; next
+        }
+        skip { if ($0 ~ /^}/) skip = 0; next }
+        { print }
+    ' win/curses/curswins.c > win/curses/curswins.c.new
+    /bin/mv win/curses/curswins.c.new win/curses/curswins.c
+    if /bin/grep 'mvwadd_wch\|cchar_t' win/curses/curswins.c > /dev/null; then
+        echo "nethack343: curswins.c still uses wide characters" >&2
+        exit 1
+    fi
+    # curses_convert_glyph() in cursmisc.c returns the wide-character line-drawing
+    # characters (WACS_xxx) and Unicode shade characters; with the plain ncurses it
+    # returns the ordinary ones (ACS_xxx) and leaves the shade characters as they are.
+    /bin/sed -e 's|^#define _wide(val) W##val->chars\[0\]|#define _wide(val) val|' \
+        -e 's|return 0x2591;.*|return ch;|' -e 's|return 0x2592;.*|return ch;|' \
+        -e 's|return 0x2248;.*|return ch;|' -e 's|return 0x224b;.*|return ch;|' \
+        win/curses/cursmisc.c > win/curses/cursmisc.c.new
+    /bin/mv win/curses/cursmisc.c.new win/curses/cursmisc.c
+    if /bin/grep 'WACS_\|chars\[0\]\|return 0x2' win/curses/cursmisc.c > /dev/null; then
+        echo "nethack343: cursmisc.c still uses wide characters" >&2
+        exit 1
+    fi
+    # no UTF-8 glyphs or locale query, and the tty interface stays (the patch builds
+    # a curses-only game)
+    /bin/sed -e 's|^#define UTF8_GLYPHS|/* #define UTF8_GLYPHS|' \
+        -e 's|^#define HAVE_SETLOCALE|/* #define HAVE_SETLOCALE|' \
+        -e 's|^/\* #define TTY_GRAPHICS \*/|#define TTY_GRAPHICS|' \
+        include/config.h > include/config.h.new
+    /bin/mv include/config.h.new include/config.h
+    /bin/grep '^#define TTY_GRAPHICS' include/config.h > /dev/null
+    if /bin/grep '^#define UTF8_GLYPHS' include/config.h > /dev/null; then
+        echo "nethack343: UTF8_GLYPHS is still on" >&2
+        exit 1
+    fi
+fi
+
+/bin/sed \
+    -e 's|^/\* #define BSD 1 \*/|#define BSD 1|' \
+    -e 's|^#define SYSV[ 	]|#undef SYSV |' \
+    -e 's|^#define SVR4[ 	]|#undef SVR4 |' \
+    -e 's|^#define LINUX[ 	]|#undef LINUX |' \
+    -e 's|^#define TERMINFO[ 	]|#undef TERMINFO |' \
+    -e 's|^#define POSIX_JOB_CONTROL[ 	]|#undef POSIX_JOB_CONTROL |' \
+    -e 's|^#define POSIX_TYPES[ 	]|#undef POSIX_TYPES |' \
+    include/unixconf.h > include/unixconf.h.new
+/bin/mv include/unixconf.h.new include/unixconf.h
+/bin/grep '^#define BSD 1' include/unixconf.h > /dev/null
+/bin/grep '^#undef SYSV' include/unixconf.h > /dev/null
+/bin/grep '^#undef POSIX_TYPES' include/unixconf.h > /dev/null
+if /bin/grep '^#define LINUX' include/unixconf.h > /dev/null; then
+    echo "nethack343: unixconf.h still defines LINUX" >&2
+    exit 1
+fi
+
+# OPENSTEP has no PATH_MAX; compile-time settings go in a header read with -include.
+/bin/cat > openstep-nethack343.h <<'HEOF'
+#ifndef OPENSTEP_NETHACK343_H
+#define OPENSTEP_NETHACK343_H
+#include <sys/types.h>
+#include <time.h>
+#include <sys/time.h>
+#ifndef PATH_MAX
+#define PATH_MAX 1024
+#endif
+#endif
+HEOF
+compat=`pwd`/openstep-nethack343.h
+# gzip is used for compressed save files and bones.
+/bin/sed \
+    -e 's|"/usr/bin/compress"|"/usr/local/bin/gzip"|' \
+    -e 's|"\.Z"|".gz"|' \
+    include/config.h > include/config.h.new
+/bin/mv include/config.h.new include/config.h
+/bin/grep '"/usr/local/bin/gzip"' include/config.h > /dev/null
+# The old Bourne /bin/sh treats an unquoted ^ as a pipe (see the nethack package).
+for mk in sys/unix/Makefile.dat sys/unix/Makefile.src sys/unix/Makefile.top sys/unix/Makefile.utl; do
+    /bin/sed -e "s/grep ^#define/grep '^#define'/" -e "s/grep -v ^#define/grep -v '^#define'/" $mk > $mk.new
+    /bin/mv $mk.new $mk
+done
+
+# strdup() is missing from this libc and the level and dungeon compilers may use it;
+# supply it as an object linked into those tools and the game.
+/bin/cat > openstep_strdup.c <<'SDEOF'
+#include <stdlib.h>
+#include <string.h>
+
+char *
+strdup(const char *s)
+{
+    size_t n = strlen(s) + 1;
+    char *p = (char *) malloc(n);
+
+    if (p != 0)
+	memcpy(p, s, n);
+    return p;
+}
+SDEOF
+$CC $PKG_GCC42_ARCH_FLAGS -O2 -c openstep_strdup.c -o openstep_strdup.o
+strdup_obj=`pwd`/openstep_strdup.o
+
+# SPARC and m68k libc compare bytes as signed in memcmp(), strcmp() and strncmp(); the
+# unsigned versions are forced into the game's code (empty on x86).
+CMPFLAGS=`pkg_cmp_shim "\`pwd\`/ostep-cmp"`
+
+hackdir=$PREFIX/lib/nethack343dir
+if test $curses = 1; then
+    # tty and curses, both through the ncurses package (which has the termcap functions)
+    cur_inc=-I/usr/local/include/ncurses
+    src_lib_sed="s|^WINLIB = .*|WINLIB = -L/usr/local/lib -lncurses $strdup_obj|"
+else
+    cur_inc=
+    src_lib_sed="s|^WINTTYLIB = -ltermlib|WINTTYLIB = -ltermcap $strdup_obj|"
+fi
+/bin/sed \
+    -e "s|^CFLAGS = -O -I../include|CFLAGS = -O2 $PKG_GCC42_ARCH_FLAGS -I../include $cur_inc -DHACKDIR=\\\\\"$hackdir\\\\\" -include $compat $CMPFLAGS|" \
+    -e "$src_lib_sed" \
+    -e 's|^WINSRC = \$(WINCURSESSRC)|WINSRC = $(WINTTYSRC) $(WINCURSESSRC)|' \
+    -e 's|^WINOBJ = \$(WINCURSESOBJ)|WINOBJ = $(WINTTYOBJ) $(WINCURSESOBJ)|' \
+    -e 's|^WINCURSESLIB = .*|WINCURSESLIB =|' \
+    -e 's|^GAME *=.*|GAME     = nethack343|' \
+    -e 's|^CC *=.*||' \
+    sys/unix/Makefile.src > sys/unix/Makefile.src.new
+/bin/mv sys/unix/Makefile.src.new sys/unix/Makefile.src
+/bin/sed \
+    -e "s|^CFLAGS = -O -I../include|CFLAGS = -O2 $PKG_GCC42_ARCH_FLAGS -I../include -DHACKDIR=\\\\\"$hackdir\\\\\" -include $compat $CMPFLAGS|" \
+    -e "s|^LFLAGS *=.*|LFLAGS = $strdup_obj|" \
+    sys/unix/Makefile.utl > sys/unix/Makefile.utl.new
+/bin/mv sys/unix/Makefile.utl.new sys/unix/Makefile.utl
+/bin/grep 'HACKDIR' sys/unix/Makefile.src sys/unix/Makefile.utl > /dev/null
+if test $curses = 1; then
+    /bin/grep '^WINSRC = $(WINTTYSRC) $(WINCURSESSRC)' sys/unix/Makefile.src > /dev/null
+    /bin/grep '^WINLIB = -L/usr/local/lib -lncurses' sys/unix/Makefile.src > /dev/null
+fi
+
+/bin/sed \
+    -e 's|^PREFIX *=.*|PREFIX = /usr|' \
+    -e 's|^GAME *=.*|GAME     = nethack343|' \
+    -e 's|^CHOWN *=.*|CHOWN = true|' \
+    -e 's|^CHGRP *=.*|CHGRP = true|' \
+    -e 's|^VARDIRPERM *=.*|VARDIRPERM = 0777|' \
+    -e 's|^VARFILEPERM *=.*|VARFILEPERM = 0666|' \
+    -e 's|^GAMEPERM *=.*|GAMEPERM = 0755|' \
+    sys/unix/Makefile.top > sys/unix/Makefile.top.new
+/bin/mv sys/unix/Makefile.top.new sys/unix/Makefile.top
+/bin/grep '^GAME     = nethack343' sys/unix/Makefile.top sys/unix/Makefile.src > /dev/null
+
+/bin/sh sys/unix/setup.sh
+
+# The distribution carries pre-generated lex and yacc output for the level and
+# dungeon compilers; use it instead of depending on the system's yacc and lex (copied
+# after the makefiles are set up, so they are newer than the .y and .l sources and
+# make leaves them alone).
+/bin/cp sys/share/lev_comp.h sys/share/dgn_comp.h include/
+/bin/cp sys/share/lev_lex.c sys/share/lev_yacc.c sys/share/dgn_lex.c sys/share/dgn_yacc.c util/
+
+# Build everything, then install into DESTDIR by overriding the install locations on
+# the command line.  The Guidebook is not formatted (it needs nroff); install builds
+# what is needed.
+/bin/gnumake
+gamedir="$DESTDIR$hackdir"
+/usr/local/bin/mkdir -p "$DESTDIR$PREFIX/bin"
+/bin/gnumake install \
+    GAMEDIR="$gamedir" \
+    VARDIR="$gamedir" \
+    SHELLDIR="$DESTDIR$PREFIX/bin"
+
+# Replace the stock launcher (it uses shell features the system sh lacks).
+/bin/cat > "$DESTDIR$PREFIX/bin/nethack343" <<'LEOF'
+#!/bin/sh
+HACKDIR=/usr/local/lib/nethack343dir
+export HACKDIR
+cd $HACKDIR
+exec $HACKDIR/nethack343 ${1+"$@"}
+LEOF
+/bin/chmod 755 "$DESTDIR$PREFIX/bin/nethack343"
+
+test -x "$gamedir/nethack343"
+test -f "$gamedir/nhdat" -o -f "$gamedir/dungeon"
+test -f "$gamedir/license"

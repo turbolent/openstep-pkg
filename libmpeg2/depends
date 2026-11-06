@@ -5,4 +5,4 @@ grep
 sed
 patch
 sdl12
-cctools
+@i386:cctools

@@ -6,4 +6,4 @@ gawk
 patch
 sdl12
 bzip2
-cctools
+@i386:cctools

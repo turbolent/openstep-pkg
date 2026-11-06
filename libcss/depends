@@ -4,4 +4,4 @@ netsurf-buildsystem
 libwapcaplet
 libparserutils
 patch
-cctools
+@i386:cctools

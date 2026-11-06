@@ -6,9 +6,11 @@ PATH=/usr/local/bin:/usr/ucb:/bin:/usr/bin:$PATH
 CC=/usr/local/bin/gcc-4.2
 CXX=/usr/local/bin/g++-4.2
 # Append caller flags so CPU tuning is opt-in; retain the portable defaults.
-CFLAGS="-std=gnu99 -O2 -fno-builtin-memset -fno-fast-math -march=i486 -DNeXT ${CFLAGS-}"
-CXXFLAGS="-O2 -fno-builtin-memset -fno-fast-math -march=i486 -DNeXT ${CXXFLAGS-}"
-CPPFLAGS='-I/usr/local/include/lua5.1 -I/usr/local/include -I/usr/local/include/libavutil'
+CFLAGS="-std=gnu99 -O2 -fno-builtin-memset -fno-fast-math ${PKG_GCC42_ARCH_FLAGS-} -DNeXT ${CFLAGS-}"
+CXXFLAGS="-O2 -fno-builtin-memset -fno-fast-math ${PKG_GCC42_ARCH_FLAGS-} -DNeXT ${CXXFLAGS-}"
+# pkg builds as root, and vlc refuses to run as root (including the --version
+# check below) unless this is defined; --enable-run-as-root does the same.
+CPPFLAGS='-I/usr/local/include/lua5.1 -I/usr/local/include -I/usr/local/include/libavutil -DALLOW_RUN_AS_ROOT=1'
 LDFLAGS='-L/usr/local/lib -F/NextLibrary/PrivateFrameworks'
 LIBS='-framework AppKit -framework Foundation -framework SoundKit -framework Interceptor -lgcrypt -lcurl -lssl -lcrypto -lz -lgpg-error'
 CONFIG_SHELL=/usr/local/bin/ksh
@@ -23,9 +25,30 @@ CHARSET=ASCII
 export CHARSET
 export PATH CC CXX CFLAGS CXXFLAGS CPPFLAGS LDFLAGS LIBS CONFIG_SHELL AWK GREP EGREP
 if test -d "vlc-$VERSION"; then cd "vlc-$VERSION"; fi
-patch -p1 < "vlc-$VERSION-openstep.patch"
+# PKG_RESUME=1 reuses a kept tree, which is patched already.
+if test ! -f modules/gui/openstep-check.sh; then
+    patch -p1 < "vlc-$VERSION-openstep.patch"
+fi
 . "$PKG_BUILD_HELPERS"
-run_configure --build=i386-next-openstep4 --prefix=/usr/local \
+# The patch's check scripts were written for i386: they hard-code -march=i486,
+# and openstep-fix-macho.sh rewrites the CPU subtype of a little-endian i386
+# Mach-O file (it refuses anything else).  Use the per-arch flags, and skip the
+# subtype fix where it does not apply.
+for script in modules/gui/openstep-check.sh modules/gui/openstep-playback-check.sh; do
+    sed "s/ -march=i486 / ${PKG_GCC42_ARCH_FLAGS-} /" "$script" > "$script.new"
+    mv "$script.new" "$script"
+done
+TUNING_OPT=
+if test "$PKG_ARCH" != i386; then
+    cat > modules/gui/openstep-fix-macho.sh <<'FMEOF'
+#!/bin/sh
+# Only i386 executables need their CPU subtype changed (see the i386 version).
+exit 0
+FMEOF
+    # vlc's configure tunes for a Pentium 2 on i386 hosts only; say so.
+    TUNING_OPT=--with-tuning=no
+fi
+run_configure --build=$PKG_TARGET --prefix=/usr/local $TUNING_OPT \
     --disable-shared --enable-static --disable-nls --disable-dependency-tracking \
     --disable-maintainer-mode \
     --disable-qt4 --disable-skins2 --disable-x11 --disable-xvideo --disable-glx \
