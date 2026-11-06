@@ -6,6 +6,7 @@ DESTDIR=$1
 VERSION=$2
 PATH=/usr/local/bin:/usr/ucb:/bin:/usr/bin:$PATH
 PATCHFILE="openssl-$VERSION-openstep.patch"
+CVEPATCH="openssl-$VERSION-cve.patch"
 SRCDIR="openssl-$VERSION"
 
 export DESTDIR VERSION PATH
@@ -14,9 +15,49 @@ if [ -d "$SRCDIR" ]; then
     cd "$SRCDIR"
 fi
 
-patch -p1 < "$PATCHFILE"
-/bin/gnumake CC=/bin/cc CFLAGS="-pipe -O"
-/bin/gnumake CC=/bin/cc CFLAGS="-pipe -O" install_sw DESTDIR="$DESTDIR"
+. "$PKG_BUILD_HELPERS"
+
+# pkg_apply_patch skips a patch already applied to a resumed (PKG_RESUME=1)
+# build tree, so a rebuild can reuse the objects compiled earlier.
+pkg_apply_patch "$PATCHFILE"
+pkg_apply_patch "$CVEPATCH"
+
+# OPENSTEP's SPARC libc compares bytes as signed in memcmp(), strcmp() and
+# strncmp(); see pkg_cmp_named in build-helpers.sh.  Empty on x86.  libcrypto
+# looks object identifiers up by binary search over a table sorted with an
+# unsigned memcmp(), so with the signed one SHA1, the AES and SHA-2 OIDs and
+# the secp384r1 family could not be found: "openssl ec -pubout" failed, and
+# chains using P-384 or SHA-2 names stopped at "unable to verify the first
+# certificate".  The stock cc ignores a forced -include, so the routines are
+# renamed with -D and added to libcrypto.a.
+CC=/bin/cc
+export CC
+CMPFLAGS=`pkg_cmp_named "\`pwd\`/openstep-cmp"`
+
+# Optimisation level.  (SPARC was once built at -O0 on the theory that the
+# stock cc miscompiled P-384; the real cause was the signed memcmp above.)
+# PKG_OPENSSL_OPT overrides it, for example PKG_OPENSSL_OPT=-O0 to compare.
+OPT=${PKG_OPENSSL_OPT-"-O"}
+
+# m68k: the stock cc writes invalid instructions for some 64-bit arithmetic
+# above -O0 (poly1305.c: "addl a2,a6@(-176)", an add from an address register
+# into memory, which the assembler rejects), so build those objects at -O0
+# first; the library build then finds them up to date.  PKG_OPENSSL_O0_FILES
+# adds more, as paths below the source directory without the .c, for example
+# PKG_OPENSSL_O0_FILES="crypto/sha/sha512 crypto/bn/bn_mul".
+if [ "$PKG_ARCH" = m68k ]; then
+    for o0_file in crypto/poly1305/poly1305 $PKG_OPENSSL_O0_FILES; do
+        /bin/gnumake CC=/bin/cc CFLAGS="$PKG_SYSCC_ARCH_FLAGS -pipe -O0 $CMPFLAGS" "$o0_file.o"
+    done
+fi
+
+/bin/gnumake CC=/bin/cc CFLAGS="$PKG_SYSCC_ARCH_FLAGS -pipe $OPT $CMPFLAGS" build_libs
+if [ -n "$CMPFLAGS" ]; then
+    ar r libcrypto.a openstep-cmp/ostep-cmp-named.o
+    ranlib libcrypto.a
+fi
+/bin/gnumake CC=/bin/cc CFLAGS="$PKG_SYSCC_ARCH_FLAGS -pipe $OPT $CMPFLAGS"
+/bin/gnumake CC=/bin/cc CFLAGS="$PKG_SYSCC_ARCH_FLAGS -pipe $OPT $CMPFLAGS" install_sw DESTDIR="$DESTDIR"
 
 test -d "$DESTDIR/usr" || mkdir "$DESTDIR/usr"
 test -d "$DESTDIR/usr/local" || mkdir "$DESTDIR/usr/local"

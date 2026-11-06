@@ -879,3 +879,123 @@ index 0000000..0f8cb4b
 +#endif
 +
 +#endif
+diff --git a/cutils.h b/cutils.h
+index 1371ab5..96bed33 100644
+--- a/cutils.h
++++ b/cutils.h
+@@ -157,61 +157,64 @@ static inline int ctz64(uint64_t a)
+     return __builtin_ctzll(a);
+ }
+ 
+-struct __attribute__((packed)) packed_u64 {
+-    uint64_t v;
+-};
+-
+-struct __attribute__((packed)) packed_u32 {
+-    uint32_t v;
+-};
+-
+-struct __attribute__((packed)) packed_u16 {
+-    uint16_t v;
+-};
+-
++/* Unaligned accesses go through memcpy: gcc 4.2 compiles loads through a
++   packed struct as plain aligned loads on strict-alignment CPUs (SPARC), which
++   fault on the bytecode and BigInt data quickjs reads this way. */
+ static inline uint64_t get_u64(const uint8_t *tab)
+ {
+-    return ((const struct packed_u64 *)tab)->v;
++    uint64_t v;
++    memcpy(&v, tab, sizeof(v));
++    return v;
+ }
+ 
+ static inline int64_t get_i64(const uint8_t *tab)
+ {
+-    return (int64_t)((const struct packed_u64 *)tab)->v;
++    uint64_t v;
++    memcpy(&v, tab, sizeof(v));
++    return (int64_t)v;
+ }
+ 
+ static inline void put_u64(uint8_t *tab, uint64_t val)
+ {
+-    ((struct packed_u64 *)tab)->v = val;
++    memcpy(tab, &val, sizeof(val));
+ }
+ 
+ static inline uint32_t get_u32(const uint8_t *tab)
+ {
+-    return ((const struct packed_u32 *)tab)->v;
++    uint32_t v;
++    memcpy(&v, tab, sizeof(v));
++    return v;
+ }
+ 
+ static inline int32_t get_i32(const uint8_t *tab)
+ {
+-    return (int32_t)((const struct packed_u32 *)tab)->v;
++    uint32_t v;
++    memcpy(&v, tab, sizeof(v));
++    return (int32_t)v;
+ }
+ 
+ static inline void put_u32(uint8_t *tab, uint32_t val)
+ {
+-    ((struct packed_u32 *)tab)->v = val;
++    memcpy(tab, &val, sizeof(val));
+ }
+ 
+ static inline uint32_t get_u16(const uint8_t *tab)
+ {
+-    return ((const struct packed_u16 *)tab)->v;
++    uint16_t v;
++    memcpy(&v, tab, sizeof(v));
++    return v;
+ }
+ 
+ static inline int32_t get_i16(const uint8_t *tab)
+ {
+-    return (int16_t)((const struct packed_u16 *)tab)->v;
++    uint16_t v;
++    memcpy(&v, tab, sizeof(v));
++    return (int16_t)v;
+ }
+ 
+ static inline void put_u16(uint8_t *tab, uint16_t val)
+ {
+-    ((struct packed_u16 *)tab)->v = val;
++    memcpy(tab, &val, sizeof(val));
+ }
+ 
+ static inline uint32_t get_u8(const uint8_t *tab)
+diff --git a/quickjs.c b/quickjs.c
+index 72e71c6..ee0a7a9 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -34793,8 +34793,11 @@ static JSValue js_create_function(JSContext *ctx, JSFunctionDef *fd)
+     } else {
+         function_size = sizeof(*b);
+     }
+-    cpool_offset = function_size;
+-    function_size += fd->cpool_count * sizeof(*fd->cpool);
++    /* The constant pool is an array of JSValue, which needs 8-byte alignment
++       (NaN boxing makes it a uint64_t); the struct before it need not be a
++       multiple of 8 on strict-alignment CPUs such as SPARC. */
++    cpool_offset = (function_size + 7) & ~7;
++    function_size = cpool_offset + fd->cpool_count * sizeof(*fd->cpool);
+     vardefs_offset = function_size;
+     if (!fd->strip_debug || fd->has_eval_call) {
+         function_size += (fd->arg_count + fd->var_count) * sizeof(*b->vardefs);
+@@ -37393,8 +37396,9 @@ static JSValue JS_ReadFunctionTag(BCReaderState *s)
+     } else {
+         function_size = offsetof(JSFunctionBytecode, debug);
+     }
+-    cpool_offset = function_size;
+-    function_size += bc.cpool_count * sizeof(*bc.cpool);
++    /* (aligned for the JSValue array, as in js_create_function) */
++    cpool_offset = (function_size + 7) & ~7;
++    function_size = cpool_offset + bc.cpool_count * sizeof(*bc.cpool);
+     vardefs_offset = function_size;
+     function_size += local_count * sizeof(*bc.vardefs);
+     closure_var_offset = function_size;

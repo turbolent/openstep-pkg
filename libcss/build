@@ -8,9 +8,10 @@ PREFIX=/usr/local
 PATCHFILE="libcss-$VERSION-openstep.patch"
 PATH=/usr/local/bin:/usr/ucb:/bin:/usr/bin:$PATH
 NSSHARED=/usr/local/share/netsurf-buildsystem
-CC=/usr/local/bin/gcc-4.2
-AR=/usr/local/lib/cctools/bin/ar
-RANLIB=/usr/local/lib/cctools/bin/ranlib
+CC="/usr/local/bin/gcc-4.2 $PKG_GCC42_ARCH_FLAGS"
+# The cctools ar/ranlib on i386 (they keep long member names), the stock ones elsewhere.
+AR=$PKG_AR
+RANLIB=$PKG_RANLIB
 export AR RANLIB
 BUILD_CC=/usr/local/bin/gcc-4.2
 PERL=/usr/bin/perl
@@ -39,7 +40,35 @@ cat > Makefile.config.override <<'EOF'
 CFLAGS := $(CFLAGS) -DNeXT -I/NextDeveloper/Headers
 EOF
 
+rebuild_archive()
+{
+    olddir=`pwd`
+
+    rm -f "$BUILDDIR/libcss.a"
+    rm -rf "$BUILDDIR/arobjs"
+    mkdir "$BUILDDIR/arobjs"
+
+    n=0
+    for obj in "$BUILDDIR"/*.o; do
+        test -f "$obj" || continue
+        n=`expr $n + 1`
+        cp "$obj" "$BUILDDIR/arobjs/o$n.o"
+    done
+
+    cd "$BUILDDIR/arobjs"
+    for obj in o*.o; do
+        /bin/ar r ../libcss.a "$obj" >/dev/null
+    done
+    cd "$olddir"
+
+    /bin/ranlib "$BUILDDIR/libcss.a"
+}
+
 gnumake PREFIX="$PREFIX" WARNFLAGS= AR="$AR" RANLIB="$RANLIB"
+# The stock ar truncates the member names; rebuild the archive with short ones.
+if [ "$PKG_ARCH" != i386 ]; then
+    rebuild_archive
+fi
 
 gnumake install DESTDIR="$DESTDIR" PREFIX="$PREFIX" WARNFLAGS= AR="$AR" RANLIB="$RANLIB"
 "$RANLIB" "$DESTDIR$PREFIX/lib/libcss.a"

@@ -1,0 +1,4 @@
+# https://deb.debian.org/debian/pool/main/f/fortune-mod/fortune-mod_1.99.1.orig.tar.gz
+https://deb.debian.org/debian/pool/main/f/fortune-mod/fortune-mod_1.99.1.orig.tar.gz
+fortune-mod-1.99.1-openstep.patch fortune-mod-1.99.1
+snprintf-shim.h fortune-mod-1.99.1
